@@ -42,10 +42,26 @@
   #error p { margin: 0; font-size: 17px; line-height: 1.5; white-space: pre-line; }
   #error .row { margin-top: 12px; }
   .small { font-size: 13px; color: var(--mut); line-height: 1.5; }
+  h1 .ver { font-size: 13px; color: var(--mut); font-weight: 400; margin-left: 6px; }
+  #route, #usage { font-size: 15px; margin-top: 6px; line-height: 1.45; white-space: pre-line; }
+  #route.relay, #usage.warn { color: #ffd479; }
+  details.card > summary { font-size: 17px; font-weight: 700; cursor: pointer; color: var(--tx); }
+  details.card[open] > summary { margin-bottom: 10px; }
+  select, textarea {
+    width: 100%; font-size: 16px; padding: 10px; border-radius: 10px; border: 2px solid #2e3a31;
+    background: #000; color: var(--tx); font-family: inherit;
+  }
+  textarea { min-height: 84px; font-family: ui-monospace, Menlo, monospace; font-size: 13px; }
+  .field { margin-bottom: 12px; }
+  .hint { font-size: 13px; color: var(--mut); margin-top: 4px; line-height: 1.5; white-space: pre-line; }
+  #turnResult { font-size: 14px; margin-top: 8px; white-space: pre-line; line-height: 1.5; }
+  #log { font-size: 11px; line-height: 1.4; max-height: 260px; overflow: auto; white-space: pre-wrap;
+    word-break: break-all; background: #000; padding: 8px; border-radius: 8px; color: var(--mut); }
+  button.sm { font-size: 16px; padding: 12px 8px; }
 </style>
 </head>
 <body>
-<h1>RokidIPhoneCam 送信</h1>
+<h1>RokidIPhoneCam 送信<span class="ver">v1.1</span></h1>
 
 <div class="card">
   <label for="code">グラスに表示されている6桁のコード</label>
@@ -66,6 +82,8 @@
 <div class="card">
   <div id="status">準備中…</div>
   <div id="sub"></div>
+  <div id="route"></div>
+  <div id="usage"></div>
 </div>
 
 <div class="card">
@@ -78,8 +96,45 @@
   </div>
 </div>
 
+<details class="card" id="adv">
+  <summary>詳細設定（接続経路・中継サーバー）</summary>
+  <div class="field">
+    <label for="policy">接続経路</label>
+    <select id="policy">
+      <option value="all">自動（おすすめ）</option>
+      <option value="direct">直接のみ（中継しない）</option>
+      <option value="relay">中継のみ（TURN確認用）</option>
+    </select>
+    <div class="hint">自動: Wi-Fi内で直接つながればそれを使い、だめなら中継。
+直接のみ: 中継しない（モバイル通信の節約・直接経路の確認用）。
+中継のみ: 必ず中継サーバーを通す（TURN が使えるかの確認用）。</div>
+  </div>
+  <div class="field">
+    <label for="turn">中継（TURN）サーバー</label>
+    <textarea id="turn" autocapitalize="off" autocorrect="off" spellcheck="false"
+      placeholder="空欄なら内蔵の予備（PeerJS の公開TURN・無保証）を使います"></textarea>
+    <div class="hint">次のどれかを貼り付けます（この iPhone の中だけに保存）:
+・Metered: https://＜アプリ名＞.metered.live/api/v1/turn/credentials?apiKey=＜キー＞
+・Cloudflare Worker: https://＜名前＞.workers.dev/?token=＜合言葉＞
+・iceServers の JSON（[{"urls":"turn:…","username":"…","credential":"…"}]）</div>
+  </div>
+  <div class="row">
+    <button id="btnSaveTurn" class="sm">保存</button>
+    <button id="btnTestTurn" class="sm">中継を試す</button>
+  </div>
+  <div id="turnResult"></div>
+</details>
+
+<details class="card" id="logCard">
+  <summary>接続ログ（実機確認用）</summary>
+  <pre id="log"></pre>
+  <div class="row"><button id="btnCopyLog" class="sm">ログをコピー</button></div>
+  <div class="hint">ログには IP アドレスが含まれます。中継サーバーの認証情報は含みません。</div>
+</details>
+
 <p class="small">
-  ・グラスはこの iPhone のインターネット共有（テザリング）につないでも使えます。同じWi-Fi／テザリングで直接つながらない場合は中継（TURN）経由になることがあります。接続の仲介には PeerJS の公開サーバーを使い、直接つながらないネットワークでは PeerJS の中継（TURN）サーバーを経由することがあります。<br>
+  ・映像は、iPhone とグラスが同じ Wi-Fi（iPhone のインターネット共有を含む）にいれば、できるだけ直接送ります。直接つながらないときは中継（TURN）サーバーを経由します。経路は上の「経路」欄に出ます。<br>
+  ・中継経由のときは、映像がモバイル回線を往復するため通信量が約2倍かかり、遅延も増えます。<br>
   ・送信中はこの画面を開いたままにしてください（他のアプリに切り替えるとカメラが止まります）。
 </p>
 
@@ -88,30 +143,198 @@
 /* 受信側 assets/receiver.html の CONFIG と必ずそろえること */
 var CONFIG = {
   ID_PREFIX: "rokidiphonecam-v1-",
-  PEER_OPTIONS: {
-    // テザリング対応 (2026-11-29 Muse追加): iPhoneのインターネット共有に
-    // グラスがぶら下がる構成では、直接接続 (host/srflx) が成立しない場合があるため、
-    // STUNを追加し、TURN中継 (OpenRelay、公開デモ用・無保証) を最終フォールバックにする。
-    // 自前PeerServerへ切り替える場合は host/port/path/secure をここに足す。
-    config: { iceServers: [
-      { urls: "stun:stun.l.google.com:19302" },
-      { urls: "stun:stun1.l.google.com:19302" },
-      { urls: "stun:stun.cloudflare.com:3478" },
-      { urls: "turn:openrelay.metered.ca:80", username: "openrelayproject", credential: "openrelayproject" },
-      { urls: "turn:openrelay.metered.ca:443", username: "openrelayproject", credential: "openrelayproject" },
-      { urls: "turn:openrelay.metered.ca:443?transport=tcp", username: "openrelayproject", credential: "openrelayproject" }
-    ] }
-  },   // 自前 PeerServer: { host: "peer.example.com", port: 443, path: "/myapp", secure: true }
+  PEER_OPTIONS: {},   // 自前 PeerServer: { host: "peer.example.com", port: 443, path: "/myapp", secure: true }
   PEERJS_URLS: [
     "https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js",
     "https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"
   ],
+  VERSION: "1.1",
   VIDEO: { width: 640, height: 480, frameRate: 24, maxFrameRate: 30 },
-  MAX_BITRATE: 1500000,
-  CONNECT_TIMEOUT_MS: 20000,
+  MAX_BITRATE: 1500000,          // 直接（Wi-Fi内）のときの上限
+  MAX_BITRATE_METERED: 800000,   // 中継・回線経由のとき（モバイル通信の節約）
+  TURN_FETCH_TIMEOUT_MS: 6000,
+  TURN_CACHE_MS: 30 * 60 * 1000, // 取得した TURN 認証情報を使い回す時間
+  CONNECT_TIMEOUT_MS: 25000,
   AUTO_RETRY_MAX: 5,
   AUTO_RETRY_INTERVAL_MS: 3000
 };
+
+/* ===== ICE-CONFIG-BEGIN =====================================================
+ * 接続経路（ICE: STUN / TURN）の設定と共通処理。
+ * この区間は sender/index.html と app/src/main/assets/receiver.html で【一字一句同じ】に保つこと。
+ * （tools/e2e のテストで一致を確認しています）
+ *
+ * 通常はここを書き換える必要はありません。中継(TURN)サーバーを差し替えるときは、
+ * 送信ページの「詳細設定」に入れるのがおすすめです（iPhone内だけに保存され、グラスへは通話ごとに渡ります）。
+ * ========================================================================== */
+var ICE_CONFIG = {
+  // STUN: 自分の外向きアドレス(srflx)を調べるだけ。無料・認証なし。
+  STUN: [
+    { urls: "stun:stun.l.google.com:19302" },
+    { urls: "stun:stun.cloudflare.com:3478" }
+  ],
+  // 常設の中継(TURN)サーバー。ここに書くと両端末の既定になる。
+  // 例: { urls: ["turn:turn.example.com:3478?transport=udp", "turns:turn.example.com:443?transport=tcp"],
+  //       username: "user", credential: "pass" }
+  // ※送信ページを公開リポジトリに置く場合、ここに書いた認証情報は誰でも読めます。
+  TURN: [],
+  // TURN が1つも無いときの予備。"peerjs" = PeerJS ライブラリ自身が既定で持つ公開TURNを使う
+  // （無保証・国内設置ではない可能性が高い）。"" にすると予備なし。
+  FALLBACK_TURN: "peerjs",
+  MAX_SERVERS: 8
+};
+// 接続経路の方針: all=自動（直接優先・だめなら中継） / direct=中継を使わない / relay=中継のみ
+var ICE_POLICIES = ["all", "direct", "relay"];
+
+function iceUrlsOf(s) {
+  if (!s) return [];
+  var u = s.urls !== undefined ? s.urls : s.url;
+  return Array.isArray(u) ? u : (u ? [u] : []);
+}
+function iceIsTurn(s) {
+  return iceUrlsOf(s).some(function (u) { return /^turns?:/i.test(u); });
+}
+
+/** 外から来た iceServers（設定欄・通話の付帯情報・API応答）を検証し、安全な形だけ残す */
+function iceSanitize(list) {
+  if (list && !Array.isArray(list) && typeof list === "object") {
+    if (Array.isArray(list.iceServers)) list = list.iceServers;
+    else if (list.iceServers && typeof list.iceServers === "object") list = [list.iceServers];
+    else if (list.urls || list.url) list = [list];
+  }
+  if (!Array.isArray(list)) return [];
+  var out = [];
+  list.forEach(function (s) {
+    if (!s || typeof s !== "object" || out.length >= ICE_CONFIG.MAX_SERVERS) return;
+    var urls = iceUrlsOf(s).filter(function (u) {
+      return typeof u === "string" && u.length < 256 &&
+        /^(stun|turn|turns):[^\s"'<>]+$/i.test(u) &&
+        !/:53(\?|$)/.test(u); // ポート53はブラウザが塞いでいて時間切れ待ちになるだけ
+    });
+    if (!urls.length) return;
+    var e = { urls: urls };
+    if (urls.some(function (u) { return /^turns?:/i.test(u); })) {
+      if (typeof s.username !== "string" || typeof s.credential !== "string" ||
+          s.username.length > 512 || s.credential.length > 512) return;
+      e.username = s.username;
+      e.credential = s.credential;
+    }
+    out.push(e);
+  });
+  return out;
+}
+
+/** PeerJS ライブラリが既定で持つ TURN（ライブラリ読込後でないと空） */
+function icePeerjsDefaultTurn() {
+  try {
+    var c = window.peerjs && window.peerjs.util && window.peerjs.util.defaultConfig;
+    return iceSanitize(c && c.iceServers).filter(iceIsTurn);
+  } catch (e) { return []; }
+}
+
+/**
+ * RTCPeerConnection の設定を作る。
+ * policy:   "all" = 自動（直接を優先し、だめなら中継） / "direct" = 中継を使わない / "relay" = 中継のみ
+ * override: 端末に保存した、または通話で受け取った iceServers（任意）。あればこちらの TURN を優先。
+ */
+function iceBuildConfig(policy, override) {
+  var user = iceSanitize(override);
+  var turn = user.filter(iceIsTurn);
+  if (!turn.length) turn = iceSanitize(ICE_CONFIG.TURN).filter(iceIsTurn);
+  if (!turn.length && ICE_CONFIG.FALLBACK_TURN === "peerjs") turn = icePeerjsDefaultTurn();
+  var stun = user.filter(function (s) { return !iceIsTurn(s); });
+  if (!stun.length) stun = iceSanitize(ICE_CONFIG.STUN);
+  var servers = policy === "direct" ? stun : stun.concat(turn);
+  return {
+    iceServers: servers.slice(0, ICE_CONFIG.MAX_SERVERS),
+    iceTransportPolicy: policy === "relay" ? "relay" : "all",
+    sdpSemantics: "unified-plan"
+  };
+}
+
+/** ログ用: 認証情報を出さずに URL だけ並べる */
+function iceDescribe(servers) {
+  return (servers || []).map(function (s) { return iceUrlsOf(s).join(","); }).join(" | ") || "(なし)";
+}
+
+/** 経路の種類: local=同じWi-Fi内で直接 / internet=外向きアドレス経由で直接 / relay=TURN中継 */
+function iceRouteKind(lt, rt) {
+  if (lt === "relay" || rt === "relay") return "relay";
+  if (lt === "srflx" || rt === "srflx") return "internet";
+  if (lt || rt) return "local";
+  return "unknown";
+}
+var ICE_ROUTE_LABEL = {
+  local: "直接（Wi-Fi内）",
+  internet: "直接（回線経由）",
+  relay: "中継（TURN）",
+  unknown: "経路不明"
+};
+
+function iceCountText(m) {
+  var keys = ["host", "srflx", "prflx", "relay"];
+  return keys.map(function (k) { return k + "×" + ((m && m[k]) || 0); }).join(" ");
+}
+
+/** getStats から、選ばれている候補ペア・候補の内訳・映像の量を読む（Chrome / Safari を想定） */
+function iceReadRoute(pc) {
+  if (!pc || !pc.getStats) return Promise.resolve(null);
+  return pc.getStats().then(function (stats) {
+    var byId = {}, pair = null;
+    var info = { counts: { local: {}, remote: {} }, pairStates: {} };
+    stats.forEach(function (r) { byId[r.id] = r; });
+    stats.forEach(function (r) {
+      if (r.type === "transport" && r.selectedCandidatePairId && byId[r.selectedCandidatePairId]) {
+        pair = byId[r.selectedCandidatePairId];
+      }
+      if (r.type === "local-candidate" || r.type === "remote-candidate") {
+        var side = r.type === "local-candidate" ? "local" : "remote";
+        var t = r.candidateType || "?";
+        info.counts[side][t] = (info.counts[side][t] || 0) + 1;
+      }
+      if (r.type === "candidate-pair") info.pairStates[r.state] = (info.pairStates[r.state] || 0) + 1;
+      if ((r.type === "inbound-rtp" || r.type === "outbound-rtp") && (r.kind || r.mediaType) === "video") {
+        var key = r.type === "inbound-rtp" ? "inbound" : "outbound";
+        info[key] = {
+          bytes: (r.type === "inbound-rtp" ? r.bytesReceived : r.bytesSent) || 0,
+          fps: r.framesPerSecond, w: r.frameWidth, h: r.frameHeight, ts: r.timestamp
+        };
+      }
+    });
+    if (!pair) {
+      stats.forEach(function (r) {
+        if (r.type === "candidate-pair" && r.state === "succeeded" && (r.nominated || r.selected)) {
+          var a = (r.bytesReceived || 0) + (r.bytesSent || 0);
+          var b = pair ? (pair.bytesReceived || 0) + (pair.bytesSent || 0) : -1;
+          if (a > b) pair = r;
+        }
+      });
+    }
+    if (pair) {
+      var l = byId[pair.localCandidateId] || {}, m = byId[pair.remoteCandidateId] || {};
+      info.localType = l.candidateType;
+      info.remoteType = m.candidateType;
+      info.protocol = l.protocol || m.protocol || "";
+      info.relayProtocol = l.relayProtocol || "";
+      info.localAddr = (l.address || l.ip || "?") + (l.port ? ":" + l.port : "");
+      info.remoteAddr = (m.address || m.ip || "?") + (m.port ? ":" + m.port : "");
+      info.rttMs = typeof pair.currentRoundTripTime === "number" ? Math.round(pair.currentRoundTripTime * 1000) : null;
+      info.kind = iceRouteKind(info.localType, info.remoteType);
+    } else {
+      info.kind = "unknown";
+    }
+    return info;
+  }).catch(function () { return null; });
+}
+
+/** 経路を1行で（例: "中継（TURN） relay↔host UDP 52ms"） */
+function iceRouteText(info) {
+  if (!info || info.kind === "unknown") return ICE_ROUTE_LABEL.unknown;
+  var proto = (info.relayProtocol ? "TURN/" + info.relayProtocol : info.protocol || "").toUpperCase();
+  return ICE_ROUTE_LABEL[info.kind] + " " + info.localType + "↔" + info.remoteType + " " + proto +
+    (info.rttMs !== null && info.rttMs !== undefined ? " " + info.rttMs + "ms" : "");
+}
+/* ===== ICE-CONFIG-END ======================================================= */
 
 var $ = function (id) { return document.getElementById(id); };
 var codeEl = $("code"), preview = $("preview");
@@ -151,8 +374,10 @@ var ERR = {
     "シグナリング（PeerJS 公開サーバー）に接続できませんでした。\n対処: iPhone のインターネット接続を確認し、少し待って再試行してください。"],
   unavailable: ["グラスが見つかりません",
     "このコードの受信側がいません。\n対処:\n・グラスに表示中のコードと同じか確認\n・グラスのアプリが「待機中」になっているか確認（コードはアプリ起動ごとに変わります）"],
+  relayfail: ["中継（TURN）サーバーにつながりません",
+    "「中継のみ」で接続しましたが、中継サーバーを使えませんでした。\n対処:\n・詳細設定の TURN 設定を確認し「中継を試す」で確かめる\n・接続経路を「自動」に戻す"],
   network: ["映像の通り道を作れませんでした（ネットワーク）",
-    "iPhone とグラスが直接通信できませんでした。\n対処:\n・iPhone とグラスが同じ Wi-Fi か確認\n・公共／会社 Wi-Fi は端末同士の通信を禁止していることがあります。iPhone の「インターネット共有」にグラスをつなぐと解決することがあります"]
+    "直接も中継もつながりませんでした。\n対処:\n・グラスが この iPhone のインターネット共有（または同じ Wi-Fi）につながっているか確認\n・詳細設定で「中継を試す」を押し、中継サーバーが使えるか確認\n・詳しい状況は「接続ログ」に出ます"]
 };
 function err(key, extra) { var e = ERR[key]; showError(e[0], e[1] + (extra ? "\n\n(" + extra + ")" : "")); }
 
@@ -263,16 +488,91 @@ var peer = null, call = null, callGen = 0, ctl = null;
 var sending = false, busy = false, everConnected = false;
 var targetCode = "", retryCount = 0, retryTimer = 0, connectTimer = 0, iceTimer = 0;
 
-function ensurePeer() {
+/* ---------------- ログ（実機確認用） ---------------- */
+var logLines = [];
+function logLine(m) {
+  var d = new Date();
+  var t = ("0" + d.getHours()).slice(-2) + ":" + ("0" + d.getMinutes()).slice(-2) + ":" + ("0" + d.getSeconds()).slice(-2);
+  logLines.push(t + " " + m);
+  if (logLines.length > 400) logLines.splice(0, logLines.length - 400);
+  try { console.log("[rokidcam] " + m); } catch (e) {}
+  var el = $("log");
+  if (el) { el.textContent = logLines.join("\n"); el.scrollTop = el.scrollHeight; }
+}
+
+/* ---------------- 接続経路の設定（この iPhone に保存） ---------------- */
+var SET_KEY = "rokidiphonecam.sender.v1";
+var senderSettings = { policy: "all", turn: "" };
+(function () {
+  try {
+    var v = JSON.parse(localStorage.getItem(SET_KEY) || "{}");
+    if (ICE_POLICIES.indexOf(v.policy) >= 0) senderSettings.policy = v.policy;
+    if (typeof v.turn === "string") senderSettings.turn = v.turn;
+  } catch (e) {}
+})();
+function saveSenderSettings() {
+  try { localStorage.setItem(SET_KEY, JSON.stringify(senderSettings)); } catch (e) {}
+}
+
+/** TURN 設定欄の中身を iceServers にする。URL なら取得、JSON なら解析。空なら null（内蔵を使う） */
+var turnCache = { text: "", servers: null, at: 0 };
+function resolveUserTurn(text, force) {
+  text = String(text || "").trim();
+  if (!text) return Promise.resolve({ servers: null, note: "内蔵の予備" });
+  if (/^https:\/\//i.test(text)) {
+    if (!force && turnCache.text === text && turnCache.servers && Date.now() - turnCache.at < CONFIG.TURN_CACHE_MS) {
+      return Promise.resolve({ servers: turnCache.servers, note: "設定URL（取得済み）" });
+    }
+    var ctrl = window.AbortController ? new AbortController() : null;
+    var timer = setTimeout(function () { if (ctrl) ctrl.abort(); }, CONFIG.TURN_FETCH_TIMEOUT_MS);
+    return fetch(text, { cache: "no-store", signal: ctrl ? ctrl.signal : undefined, credentials: "omit" })
+      .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+      .then(function (j) {
+        clearTimeout(timer);
+        var list = iceSanitize(j);
+        if (!list.filter(iceIsTurn).length) throw new Error("応答に TURN がありません");
+        turnCache = { text: text, servers: list, at: Date.now() };
+        return { servers: list, note: "設定URL" };
+      }, function (e) { clearTimeout(timer); throw e; });
+  }
   return new Promise(function (resolve, reject) {
-    if (peer && !peer.destroyed && !peer.disconnected && peer.open) return resolve(peer);
-    if (peer && !peer.destroyed && peer.disconnected) {
+    var list;
+    try { list = iceSanitize(JSON.parse(text)); } catch (e) { reject(new Error("JSON として読めません")); return; }
+    if (!list.filter(iceIsTurn).length) { reject(new Error("TURN（turn: / turns:）が見つかりません")); return; }
+    resolve({ servers: list, note: "設定JSON" });
+  });
+}
+
+/** 今回の通話で使う RTC 設定。TURN 設定の取得に失敗しても内蔵の予備で続ける */
+function resolveIce() {
+  var policy = senderSettings.policy;
+  return resolveUserTurn(senderSettings.turn).then(null, function (e) {
+    logLine("[ice] TURN設定を取得できません: " + (e && e.message) + " → 内蔵の予備を使用");
+    return { servers: null, note: "内蔵の予備（設定の取得に失敗）" };
+  }).then(function (r) {
+    var cfg = iceBuildConfig(policy, r.servers);
+    var hasTurn = cfg.iceServers.some(iceIsTurn);
+    var note = policy === "direct" ? "なし（直接のみ）" : (hasTurn ? r.note : "なし（予備も見つからず）");
+    return { policy: policy, cfg: cfg, note: note };
+  });
+}
+
+/* ---------------- PeerJS 送信 ---------------- */
+var peerCfgKey = "";
+
+/** RTC 設定が変わったら Peer を作り直す（PeerJS は Peer 作成時の設定を使うため） */
+function ensurePeer(cfg) {
+  var key = JSON.stringify(cfg);
+  return new Promise(function (resolve, reject) {
+    if (peer && !peer.destroyed && !peer.disconnected && peer.open && key === peerCfgKey) return resolve(peer);
+    if (peer && !peer.destroyed) {
       try { peer.destroy(); } catch (e) {}
     }
     var p;
-    try { p = new window.Peer(Object.assign({ debug: 1 }, CONFIG.PEER_OPTIONS)); }
+    try { p = new window.Peer(Object.assign({ debug: 1 }, CONFIG.PEER_OPTIONS, { config: cfg })); }
     catch (e) { return reject({ type: "signal", message: String(e) }); }
     peer = p;
+    peerCfgKey = key;
     var done = false;
     var to = setTimeout(function () { if (!done) { done = true; reject({ type: "signal", message: "timeout" }); } }, 10000);
     p.on("open", function () { if (done) return; done = true; clearTimeout(to); resolve(p); });
@@ -304,39 +604,56 @@ function onPeerError(p, type) {
 }
 
 var everConnectedCurrent = false;
+var currentIce = { policy: "all", note: "", cfg: null };
 
 function placeCall() {
   var my = ++callGen;
   clearTimeout(connectTimer); clearTimeout(iceTimer);
   everConnectedCurrent = false;
   setStatus(retryCount ? "再接続中…（" + retryCount + "/" + CONFIG.AUTO_RETRY_MAX + "）" : "グラスを呼び出し中…", "", "コード " + targetCode);
-  return ensurePeer().then(function (p) {
-    if (my !== callGen || !sending) return;
-    var c = p.call(CONFIG.ID_PREFIX + targetCode, stream);
+  return resolveIce().then(function (ice) {
+    if (my !== callGen || !sending) return null;
+    currentIce = ice;
+    logLine("[ice] policy=" + ice.policy + " 中継=" + ice.note + " servers=" + iceDescribe(ice.cfg.iceServers));
+    return ensurePeer(ice.cfg);
+  }).then(function (p) {
+    if (!p || my !== callGen || !sending) return;
+    // 受信側（グラス）にも同じ経路設定を渡す。グラス側はこれで RTCPeerConnection を作る。
+    var c = p.call(CONFIG.ID_PREFIX + targetCode, stream, {
+      metadata: { sv: CONFIG.VERSION, ice: { policy: currentIce.policy, servers: currentIce.cfg.iceServers } }
+    });
     if (!c) { callFailed("signal", "call() returned null"); return; }
     call = c;
     openCtl(p, my);
     connectTimer = setTimeout(function () {
-      if (my === callGen && !everConnectedCurrent) callFailed("network", "timeout");
+      if (my === callGen && !everConnectedCurrent) failWithDiag(my, c, "timeout");
     }, CONFIG.CONNECT_TIMEOUT_MS);
     c.on("close", function () { if (my === callGen) callDropped("closed"); });
     c.on("error", function (e) { if (my === callGen) callFailed("network", (e && e.type) || "error"); });
     var pc = c.peerConnection;
     if (pc) {
+      pc.addEventListener("icecandidate", function (ev) {
+        var k = ev.candidate;
+        if (k && k.candidate) logLine("[cand] iPhone " + (k.type || (k.candidate.match(/ typ (\w+)/) || [])[1]) + " " +
+          (k.protocol || "") + " " + (k.address || (k.candidate.split(" ")[4] || "")) + (k.relayProtocol ? " via " + k.relayProtocol : ""));
+      });
+      pc.addEventListener("icecandidateerror", function (ev) {
+        logLine("[cand-error] " + (ev.url || "") + " code=" + ev.errorCode + " " + (ev.errorText || ""));
+      });
       pc.addEventListener("iceconnectionstatechange", function () {
         if (my !== callGen) return;
         var st = pc.iceConnectionState;
+        logLine("ice: " + st);
         if (st === "connected" || st === "completed") {
           clearTimeout(iceTimer); clearTimeout(connectTimer);
           if (!everConnectedCurrent) {
             everConnectedCurrent = true; everConnected = true; retryCount = 0;
-            tuneSender(pc);
-            setStatus("送信中", "ok", "コード " + targetCode + " のグラスに送っています");
-          } else {
-            setStatus("送信中", "ok", "コード " + targetCode + " のグラスに送っています");
+            applyBitrate(pc, CONFIG.MAX_BITRATE);
+            watchRoute(my, pc);
           }
+          setStatus("送信中", "ok", "コード " + targetCode + " のグラスに送っています");
         } else if (st === "failed") {
-          if (everConnectedCurrent) callDropped("ice-failed"); else callFailed("network", "ICE failed");
+          if (everConnectedCurrent) callDropped("ice-failed"); else failWithDiag(my, c, "ICE failed");
         } else if (st === "disconnected") {
           setStatus("通信が不安定です…", "", "復旧を待っています");
           clearTimeout(iceTimer);
@@ -352,23 +669,145 @@ function placeCall() {
   });
 }
 
-function tuneSender(pc) {
+/** つながらなかったとき: 候補の内訳を見て、理由を出し分ける */
+function failWithDiag(my, c, why) {
+  if (c._failing) return;
+  c._failing = true;
+  iceReadRoute(c.peerConnection).then(function (info) {
+    if (my !== callGen) return;
+    var detail = why;
+    var key = "network";
+    if (info) {
+      var lc = info.counts.local, rc = info.counts.remote;
+      var anyRemote = Object.keys(rc).some(function (k) { return rc[k] > 0; });
+      detail += " / 候補 iPhone[" + iceCountText(lc) + "]" + (anyRemote ? " グラス[" + iceCountText(rc) + "]" : "");
+      logLine("[fail] " + why + " local[" + iceCountText(lc) + "] remote[" + iceCountText(rc) + "] pairs=" + JSON.stringify(info.pairStates));
+      if (currentIce.policy === "relay" && !(lc.relay > 0)) key = "relayfail";
+      else if (currentIce.policy !== "direct" && !(lc.relay > 0)) detail += "\n中継サーバーにも届いていません（中継の候補が0）";
+    }
+    callFailed(key, detail);
+  });
+}
+
+/** 送信ビットレートの上限を設定（中継・回線経由のときは下げて通信量を節約） */
+function applyBitrate(pc, max) {
   try {
     pc.getSenders().forEach(function (s) {
       if (!s.track || s.track.kind !== "video" || !s.getParameters) return;
       var prm = s.getParameters();
       if (!prm.encodings || !prm.encodings.length) prm.encodings = [{}];
-      prm.encodings[0].maxBitrate = CONFIG.MAX_BITRATE;
+      if (prm.encodings[0].maxBitrate === max) return;
+      prm.encodings[0].maxBitrate = max;
       prm.encodings[0].maxFramerate = CONFIG.VIDEO.maxFrameRate;
       var r = s.setParameters(prm);
-      if (r && r.catch) r.catch(function () {});
+      if (r && r.then) r.then(function () { logLine("[rate] 上限 " + (max / 1e6).toFixed(1) + " Mbps"); }, function () {});
     });
   } catch (e) { /* 非対応でも送信は続ける */ }
 }
 
+/* ---------------- 経路・通信量の表示 ---------------- */
+var routeTimer = 0, lastRouteKey = "", lastOut = null, sessionBytes = 0, curKind = "unknown";
+
+function watchRoute(my, pc) {
+  clearInterval(routeTimer);
+  lastRouteKey = ""; lastOut = null;
+  var tick = function () {
+    if (my !== callGen) { clearInterval(routeTimer); return; }
+    iceReadRoute(pc).then(function (info) {
+      if (my !== callGen || !info) return;
+      var out = info.outbound, kbps = null;
+      if (out && lastOut && out.ts > lastOut.ts) {
+        var db = out.bytes - lastOut.bytes;
+        if (db > 0) sessionBytes += db;
+        kbps = Math.round(db * 8 / (out.ts - lastOut.ts));
+      }
+      if (out) lastOut = out;
+      var key = info.kind + "|" + info.localType + "|" + info.remoteType + "|" + info.protocol + "|" + info.relayProtocol;
+      if (info.kind !== "unknown" && key !== lastRouteKey) {
+        lastRouteKey = key;
+        curKind = info.kind;
+        logLine("[route] " + iceRouteText(info) + " local=" + info.localAddr + " remote=" + info.remoteAddr);
+        applyBitrate(pc, info.kind === "local" ? CONFIG.MAX_BITRATE : CONFIG.MAX_BITRATE_METERED);
+      }
+      showRoute(info, kbps);
+    });
+  };
+  tick();
+  routeTimer = setInterval(tick, 2000);
+}
+
+function showRoute(info, kbps) {
+  var r = $("route"), u = $("usage");
+  if (!info) { r.textContent = ""; u.textContent = ""; return; }
+  r.textContent = "経路: " + iceRouteText(info) + (currentIce.policy !== "all" ? "（" + (currentIce.policy === "relay" ? "中継のみ" : "直接のみ") + "）" : "");
+  r.classList.toggle("relay", info.kind === "relay");
+  var mb = (sessionBytes / 1e6).toFixed(1);
+  var rate = kbps !== null ? (kbps / 1000).toFixed(2) + " Mbps・" : "";
+  var line = "送信 " + rate + "合計 " + mb + " MB";
+  var warn = false;
+  if (info.kind === "relay" || info.kind === "internet") {
+    var perHour = kbps !== null ? Math.round(kbps * 3600 / 8 / 1000) : null; // MB/時（片道）
+    line += "\n映像が回線を往復します（テザリング中はモバイル通信を片道の約2倍消費）" + (perHour !== null ? "：今のペースで約 " + (perHour * 2) + " MB/時" : "");
+    warn = true;
+  } else if (info.kind === "local") {
+    line += "\nWi-Fi内で直接：映像はインターネット回線（モバイル通信）をほぼ使いません";
+  }
+  u.textContent = line;
+  u.classList.toggle("warn", warn);
+}
+
+/** 準備OK 表示用: 今の設定で中継に何を使うか */
+function relaySourceText() {
+  if (senderSettings.policy === "direct") return "接続経路: 直接のみ（中継しない）";
+  if (senderSettings.turn.trim()) return "中継サーバー: 詳細設定のもの" + (senderSettings.policy === "relay" ? "（中継のみ）" : "");
+  var n = iceBuildConfig("all").iceServers.filter(iceIsTurn).length;
+  return n ? "中継サーバー: 内蔵の予備（PeerJS・無保証）" : "中継サーバー: なし（詳細設定で追加できます）";
+}
+
+/* ---------------- 中継サーバーを試す ---------------- */
+function testTurn() {
+  var out = $("turnResult");
+  var text = $("turn").value;
+  out.textContent = "確認中…";
+  resolveUserTurn(text, true).then(function (r) {
+    var list = r.servers ? r.servers.filter(iceIsTurn) : iceBuildConfig("all").iceServers.filter(iceIsTurn);
+    if (!list.length) { out.textContent = "中継サーバーがありません（設定も内蔵の予備も無し）"; return; }
+    var pc;
+    try { pc = new RTCPeerConnection({ iceServers: list, iceTransportPolicy: "all" }); }
+    catch (e) { out.textContent = "設定エラー: " + e; return; }
+    var found = {}, errs = [];
+    pc.addEventListener("icecandidate", function (ev) {
+      var k = ev.candidate;
+      if (!k || !k.candidate) return;
+      var typ = k.type || (k.candidate.match(/ typ (\w+)/) || [])[1];
+      if (typ === "relay") { var rp = ev.url || k.url || k.relayProtocol || "TURN"; found[rp] = (found[rp] || 0) + 1; }
+    });
+    pc.addEventListener("icecandidateerror", function (ev) {
+      errs.push((ev.url || "") + " " + ev.errorCode + " " + (ev.errorText || ""));
+    });
+    try { pc.createDataChannel("t"); } catch (e) {}
+    pc.createOffer().then(function (o) { return pc.setLocalDescription(o); }).catch(function () {});
+    setTimeout(function () {
+      try { pc.close(); } catch (e) {}
+      var kinds = Object.keys(found);
+      if (kinds.length) {
+        out.textContent = "✅ 中継の候補を取得できました（" + kinds.map(function (k) { return k + " ×" + found[k]; }).join(", ") +
+          "）\n対象: " + (r.servers ? r.note : "内蔵の予備") + "\n" + iceDescribe(list);
+      } else {
+        out.textContent = "❌ 中継の候補を取得できませんでした（対象: " + (r.servers ? r.note : "内蔵の予備") + "）" +
+          (errs.length ? "\n" + errs.slice(0, 4).join("\n") : "");
+      }
+      logLine("[turn-test] " + out.textContent.replace(/\n/g, " / "));
+    }, 6000);
+  }, function (e) {
+    out.textContent = "❌ 設定を読めません: " + (e && e.message);
+  });
+}
+
 function closeCall() {
   callGen++;
-  clearTimeout(connectTimer); clearTimeout(iceTimer); clearTimeout(retryTimer);
+  clearTimeout(connectTimer); clearTimeout(iceTimer); clearTimeout(retryTimer); clearInterval(routeTimer);
+  showRoute(null);
   if (call) { try { call.close(); } catch (e) {} }
   call = null;
   if (ctl) { try { ctl.close(); } catch (e) {} }
@@ -460,6 +899,8 @@ function start() {
   if (!libOk) { err("nolib"); loadLib(); return; }
   codeEl.blur();
   targetCode = c;
+  sessionBytes = 0;
+  logLine("送信開始 code=" + c + " v" + CONFIG.VERSION + " UA=" + navigator.userAgent);
   busy = true; updateButtons();
   setStatus("カメラ起動中…", "", "許可を求められたら「許可」を押してください");
 
@@ -527,6 +968,33 @@ function flip() {
 $("btnStart").addEventListener("click", start);
 $("btnStop").addEventListener("click", stop);
 $("btnFlip").addEventListener("click", flip);
+$("policy").value = senderSettings.policy;
+$("turn").value = senderSettings.turn;
+$("policy").addEventListener("change", function () {
+  senderSettings.policy = $("policy").value; saveSenderSettings();
+  logLine("接続経路を変更: " + senderSettings.policy + "（次の送信開始から有効）");
+  $("turnResult").textContent = "保存しました（次の「送信開始」から有効）";
+});
+$("btnSaveTurn").addEventListener("click", function () {
+  var t = $("turn").value.trim();
+  if (t && !/^https:\/\//i.test(t)) {
+    try { if (!iceSanitize(JSON.parse(t)).filter(iceIsTurn).length) throw 0; }
+    catch (e) { $("turnResult").textContent = "❌ JSON が正しくないか、TURN が含まれていません（保存していません）"; return; }
+  }
+  senderSettings.turn = t; saveSenderSettings(); turnCache = { text: "", servers: null, at: 0 };
+  $("turnResult").textContent = t ? "保存しました（次の「送信開始」から有効）" : "空欄にしました（内蔵の予備を使います）";
+});
+$("btnTestTurn").addEventListener("click", testTurn);
+$("btnCopyLog").addEventListener("click", function () {
+  var text = logLines.join("\n");
+  var done = function () { $("btnCopyLog").textContent = "コピーしました"; setTimeout(function () { $("btnCopyLog").textContent = "ログをコピー"; }, 1500); };
+  if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, function () { selectLog(); });
+  else selectLog();
+});
+function selectLog() {
+  var r = document.createRange(); r.selectNodeContents($("log"));
+  var sel = window.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+}
 $("btnRetry").addEventListener("click", function () {
   if (!libOk) { hideError(); loadLib(); return; }
   start();
@@ -566,7 +1034,7 @@ function loadLib() {
     libOk = ok;
     if (!ok) { err("nolib"); return; }
     if (!secureOk) { err("insecure"); return; }
-    setStatus("準備OK", "ok", "コードを入れて「送信開始」");
+    setStatus("準備OK", "ok", "コードを入れて「送信開始」\n" + relaySourceText());
   });
 }
 
