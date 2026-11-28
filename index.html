@@ -1,0 +1,582 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="format-detection" content="telephone=no">
+<title>RokidIPhoneCam 送信</title>
+<style>
+  :root { --g: #33ff66; --bg: #0b0f0c; --card: #151b17; --tx: #e8f5ec; --mut: #9ab3a2; --err: #ff6b6b; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--tx);
+    font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Helvetica Neue", sans-serif; }
+  body { padding: max(14px, env(safe-area-inset-top)) 14px max(20px, env(safe-area-inset-bottom)); }
+  h1 { font-size: 22px; margin: 0 0 10px; color: var(--g); }
+  .card { background: var(--card); border-radius: 14px; padding: 14px; margin-bottom: 12px; }
+  label { display: block; font-size: 16px; color: var(--mut); margin-bottom: 6px; }
+  #code {
+    width: 100%; font-size: 40px; letter-spacing: .25em; text-align: center;
+    padding: 10px; border-radius: 12px; border: 2px solid #2e3a31; background: #000; color: var(--g);
+    font-family: ui-monospace, Menlo, monospace;
+  }
+  #code:focus { outline: none; border-color: var(--g); }
+  .row { display: flex; gap: 10px; margin-top: 12px; }
+  button {
+    flex: 1; font-size: 20px; font-weight: 700; padding: 16px 8px; border-radius: 12px; border: 0;
+    background: #2a352d; color: var(--tx); -webkit-tap-highlight-color: transparent;
+  }
+  button.primary { background: var(--g); color: #000; }
+  button.danger { background: #4a2323; color: #ffd6d6; }
+  button:disabled { opacity: .4; }
+  #previewWrap { position: relative; background: #000; border-radius: 12px; overflow: hidden; aspect-ratio: 4 / 3; }
+  #preview { width: 100%; height: 100%; object-fit: contain; background: #000; }
+  #preview.mirror { transform: scaleX(-1); }
+  #previewNote { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+    color: var(--mut); font-size: 16px; text-align: center; padding: 10px; }
+  #status { font-size: 22px; font-weight: 700; }
+  #status.ok { color: var(--g); }
+  #status.err { color: var(--err); }
+  #sub { font-size: 15px; color: var(--mut); margin-top: 4px; white-space: pre-line; }
+  #error { display: none; border: 2px solid var(--err); }
+  #error h2 { margin: 0 0 6px; font-size: 22px; color: var(--err); }
+  #error p { margin: 0; font-size: 17px; line-height: 1.5; white-space: pre-line; }
+  #error .row { margin-top: 12px; }
+  .small { font-size: 13px; color: var(--mut); line-height: 1.5; }
+</style>
+</head>
+<body>
+<h1>RokidIPhoneCam 送信</h1>
+
+<div class="card">
+  <label for="code">グラスに表示されている6桁のコード</label>
+  <input id="code" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="7"
+         autocomplete="off" autocorrect="off" spellcheck="false" placeholder="000000">
+  <div class="row">
+    <button id="btnStart" class="primary">送信開始</button>
+    <button id="btnStop" class="danger" disabled>停止</button>
+  </div>
+</div>
+
+<div class="card" id="error">
+  <h2 id="errTitle">エラー</h2>
+  <p id="errBody"></p>
+  <div class="row"><button id="btnRetry" class="primary">再試行</button></div>
+</div>
+
+<div class="card">
+  <div id="status">準備中…</div>
+  <div id="sub"></div>
+</div>
+
+<div class="card">
+  <div id="previewWrap">
+    <video id="preview" playsinline muted autoplay></video>
+    <div id="previewNote">「送信開始」を押すとカメラが起動します</div>
+  </div>
+  <div class="row">
+    <button id="btnFlip">前面／背面 切替</button>
+  </div>
+</div>
+
+<p class="small">
+  ・グラスはこの iPhone のインターネット共有（テザリング）につないでも使えます。同じWi-Fi／テザリングで直接つながらない場合は中継（TURN）経由になることがあります。接続の仲介には PeerJS の公開サーバーを使い、直接つながらないネットワークでは PeerJS の中継（TURN）サーバーを経由することがあります。<br>
+  ・送信中はこの画面を開いたままにしてください（他のアプリに切り替えるとカメラが止まります）。
+</p>
+
+<script>
+"use strict";
+/* 受信側 assets/receiver.html の CONFIG と必ずそろえること */
+var CONFIG = {
+  ID_PREFIX: "rokidiphonecam-v1-",
+  PEER_OPTIONS: {
+    // テザリング対応 (2026-11-29 Muse追加): iPhoneのインターネット共有に
+    // グラスがぶら下がる構成では、直接接続 (host/srflx) が成立しない場合があるため、
+    // STUNを追加し、TURN中継 (OpenRelay、公開デモ用・無保証) を最終フォールバックにする。
+    // 自前PeerServerへ切り替える場合は host/port/path/secure をここに足す。
+    config: { iceServers: [
+      { urls: "stun:stun.l.google.com:19302" },
+      { urls: "stun:stun1.l.google.com:19302" },
+      { urls: "stun:stun.cloudflare.com:3478" },
+      { urls: "turn:openrelay.metered.ca:80", username: "openrelayproject", credential: "openrelayproject" },
+      { urls: "turn:openrelay.metered.ca:443", username: "openrelayproject", credential: "openrelayproject" },
+      { urls: "turn:openrelay.metered.ca:443?transport=tcp", username: "openrelayproject", credential: "openrelayproject" }
+    ] }
+  },   // 自前 PeerServer: { host: "peer.example.com", port: 443, path: "/myapp", secure: true }
+  PEERJS_URLS: [
+    "https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js",
+    "https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js"
+  ],
+  VIDEO: { width: 640, height: 480, frameRate: 24, maxFrameRate: 30 },
+  MAX_BITRATE: 1500000,
+  CONNECT_TIMEOUT_MS: 20000,
+  AUTO_RETRY_MAX: 5,
+  AUTO_RETRY_INTERVAL_MS: 3000
+};
+
+var $ = function (id) { return document.getElementById(id); };
+var codeEl = $("code"), preview = $("preview");
+
+/* ---------------- 表示 ---------------- */
+function setStatus(text, kind, sub) {
+  var s = $("status");
+  s.textContent = text;
+  s.className = kind || "";
+  if (sub !== undefined) $("sub").textContent = sub;
+}
+function showError(title, body) {
+  $("errTitle").textContent = title;
+  $("errBody").textContent = body;
+  $("error").style.display = "block";
+  setStatus("エラー: " + title, "err");
+  $("error").scrollIntoView({ behavior: "smooth", block: "nearest" });
+}
+function hideError() { $("error").style.display = "none"; }
+function updateButtons() {
+  $("btnStart").disabled = busy || sending;
+  $("btnStop").disabled = !(sending || busy || stream);
+}
+
+var ERR = {
+  insecure: ["HTTPSで開いてください",
+    "カメラは https:// で始まるページでしか使えません。\n今のURL: " + location.href +
+    "\n\n対処: README の手順で GitHub Pages などに置いた https:// のURLを Safari で開いてください。"],
+  nolib: ["通信ライブラリを読めません",
+    "PeerJS を読み込めませんでした。\n対処: iPhone がインターネットにつながっているか確認し、再試行してください。"],
+  code: ["コードが正しくありません", "グラスに表示されている6桁の数字を入れてください。"],
+  denied: ["カメラが許可されていません",
+    "対処:\n1) アドレスバー左の「ぁあ」→「Webサイトの設定」→「カメラ」を「許可」\n2) または 設定アプリ →「アプリ」→「Safari」→「カメラ」を「確認」か「許可」\n3) ページを再読み込みして、もう一度「送信開始」"],
+  nocam: ["カメラが見つかりません", "このiPhoneでカメラを開けませんでした。\n対処: 前面／背面を切り替えるか、ページを再読み込みしてください。"],
+  busycam: ["カメラが使用中です", "他のアプリ（カメラ・FaceTime 等）がカメラを使っています。\n対処: そのアプリを閉じてから再試行してください。"],
+  signal: ["接続の仲介サーバーにつながりません",
+    "シグナリング（PeerJS 公開サーバー）に接続できませんでした。\n対処: iPhone のインターネット接続を確認し、少し待って再試行してください。"],
+  unavailable: ["グラスが見つかりません",
+    "このコードの受信側がいません。\n対処:\n・グラスに表示中のコードと同じか確認\n・グラスのアプリが「待機中」になっているか確認（コードはアプリ起動ごとに変わります）"],
+  network: ["映像の通り道を作れませんでした（ネットワーク）",
+    "iPhone とグラスが直接通信できませんでした。\n対処:\n・iPhone とグラスが同じ Wi-Fi か確認\n・公共／会社 Wi-Fi は端末同士の通信を禁止していることがあります。iPhone の「インターネット共有」にグラスをつなぐと解決することがあります"]
+};
+function err(key, extra) { var e = ERR[key]; showError(e[0], e[1] + (extra ? "\n\n(" + extra + ")" : "")); }
+
+/* ---------------- 前提チェック ---------------- */
+var secureOk = !!(window.isSecureContext && navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+var libOk = false;
+
+/* ---------------- PeerJS 読み込み ---------------- */
+function loadScriptSeq(urls, done) {
+  var i = 0;
+  (function next() {
+    if (typeof window.Peer === "function") return done(true);
+    if (i >= urls.length) return done(false);
+    var s = document.createElement("script"), fin = false;
+    var timer = setTimeout(function () { finish(false); }, 10000);
+    function finish(ok) {
+      if (fin) return; fin = true; clearTimeout(timer);
+      if (ok && typeof window.Peer === "function") done(true); else { s.remove(); next(); }
+    }
+    s.src = urls[i++];
+    s.onload = function () { finish(true); };
+    s.onerror = function () { finish(false); };
+    document.head.appendChild(s);
+  })();
+}
+
+/* ---------------- カメラ ---------------- */
+var stream = null;
+var facing = "environment";
+
+function constraints(face) {
+  return {
+    audio: false,
+    video: {
+      facingMode: { ideal: face },
+      width: { ideal: CONFIG.VIDEO.width },
+      height: { ideal: CONFIG.VIDEO.height },
+      frameRate: { ideal: CONFIG.VIDEO.frameRate, max: CONFIG.VIDEO.maxFrameRate }
+    }
+  };
+}
+
+function liveTrack() {
+  var t = stream && stream.getVideoTracks()[0];
+  return t && t.readyState === "live" ? t : null;
+}
+
+function stopCamera() {
+  if (stream) stream.getTracks().forEach(function (t) { try { t.stop(); } catch (e) {} });
+  stream = null;
+  preview.srcObject = null;
+  $("previewNote").style.display = "flex";
+}
+
+/** getUserMedia。必ずボタン操作の直後（最初の await より前）に呼ぶこと。 */
+function openCamera(face) {
+  return navigator.mediaDevices.getUserMedia(constraints(face)).catch(function (e) {
+    if (e && (e.name === "OverconstrainedError" || e.name === "ConstraintNotSatisfiedError")) {
+      return navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: face } });
+    }
+    throw e;
+  }).then(function (s) {
+    var t = s.getVideoTracks()[0];
+    if (t) {
+      try { t.contentHint = "motion"; } catch (e) {}
+      t.addEventListener("ended", onTrackEnded);
+    }
+    return s;
+  });
+}
+
+function showPreview(s, face) {
+  preview.srcObject = s;
+  preview.classList.toggle("mirror", face === "user");
+  $("previewNote").style.display = "none";
+  var p = preview.play(); if (p && p.catch) p.catch(function () {});
+}
+
+function camErrorKey(e) {
+  var n = e && e.name;
+  if (n === "NotAllowedError" || n === "SecurityError" || n === "PermissionDeniedError") return "denied";
+  if (n === "NotReadableError" || n === "TrackStartError" || n === "AbortError") return "busycam";
+  return "nocam";
+}
+
+function onTrackEnded() {
+  // 他アプリへの切替・着信などで iOS がカメラを止めた
+  if (!sending) return;
+  setStatus("カメラが止まりました", "err", "画面に戻ると自動で再開を試みます");
+}
+
+/* ---------------- 画面スリープ防止 ---------------- */
+var wakeLock = null;
+function requestWakeLock() {
+  if (!("wakeLock" in navigator)) { return Promise.resolve(false); }
+  return navigator.wakeLock.request("screen").then(function (wl) {
+    wakeLock = wl;
+    wl.addEventListener("release", function () { wakeLock = null; });
+    return true;
+  }).catch(function () { return false; });
+}
+function releaseWakeLock() {
+  if (wakeLock) { try { wakeLock.release(); } catch (e) {} wakeLock = null; }
+}
+
+/* ---------------- PeerJS 送信 ---------------- */
+var peer = null, call = null, callGen = 0, ctl = null;
+var sending = false, busy = false, everConnected = false;
+var targetCode = "", retryCount = 0, retryTimer = 0, connectTimer = 0, iceTimer = 0;
+
+function ensurePeer() {
+  return new Promise(function (resolve, reject) {
+    if (peer && !peer.destroyed && !peer.disconnected && peer.open) return resolve(peer);
+    if (peer && !peer.destroyed && peer.disconnected) {
+      try { peer.destroy(); } catch (e) {}
+    }
+    var p;
+    try { p = new window.Peer(Object.assign({ debug: 1 }, CONFIG.PEER_OPTIONS)); }
+    catch (e) { return reject({ type: "signal", message: String(e) }); }
+    peer = p;
+    var done = false;
+    var to = setTimeout(function () { if (!done) { done = true; reject({ type: "signal", message: "timeout" }); } }, 10000);
+    p.on("open", function () { if (done) return; done = true; clearTimeout(to); resolve(p); });
+    p.on("error", function (e) {
+      var type = (e && e.type) || "unknown";
+      if (!done) { done = true; clearTimeout(to); reject({ type: type === "peer-unavailable" ? "unavailable" : "signal", message: type }); return; }
+      onPeerError(p, type);
+    });
+    p.on("disconnected", function () {
+      // 送信中なら映像は止めない。次の発信時に作り直す。
+      if (p === peer && !sending) { try { p.destroy(); } catch (e) {} }
+    });
+  });
+}
+
+function onPeerError(p, type) {
+  if (p !== peer) return;
+  if (type === "peer-unavailable") {
+    if (!call) return;
+    callFailed("unavailable");
+  } else if (type === "network" || type === "server-error" || type === "socket-error" || type === "socket-closed") {
+    // ブローカー切断。送信中の映像はP2Pなので継続。
+    if (!sending || !everConnectedCurrent) {
+      if (call) callFailed("signal", type);
+    }
+  } else if (call) {
+    callFailed("network", type);
+  }
+}
+
+var everConnectedCurrent = false;
+
+function placeCall() {
+  var my = ++callGen;
+  clearTimeout(connectTimer); clearTimeout(iceTimer);
+  everConnectedCurrent = false;
+  setStatus(retryCount ? "再接続中…（" + retryCount + "/" + CONFIG.AUTO_RETRY_MAX + "）" : "グラスを呼び出し中…", "", "コード " + targetCode);
+  return ensurePeer().then(function (p) {
+    if (my !== callGen || !sending) return;
+    var c = p.call(CONFIG.ID_PREFIX + targetCode, stream);
+    if (!c) { callFailed("signal", "call() returned null"); return; }
+    call = c;
+    openCtl(p, my);
+    connectTimer = setTimeout(function () {
+      if (my === callGen && !everConnectedCurrent) callFailed("network", "timeout");
+    }, CONFIG.CONNECT_TIMEOUT_MS);
+    c.on("close", function () { if (my === callGen) callDropped("closed"); });
+    c.on("error", function (e) { if (my === callGen) callFailed("network", (e && e.type) || "error"); });
+    var pc = c.peerConnection;
+    if (pc) {
+      pc.addEventListener("iceconnectionstatechange", function () {
+        if (my !== callGen) return;
+        var st = pc.iceConnectionState;
+        if (st === "connected" || st === "completed") {
+          clearTimeout(iceTimer); clearTimeout(connectTimer);
+          if (!everConnectedCurrent) {
+            everConnectedCurrent = true; everConnected = true; retryCount = 0;
+            tuneSender(pc);
+            setStatus("送信中", "ok", "コード " + targetCode + " のグラスに送っています");
+          } else {
+            setStatus("送信中", "ok", "コード " + targetCode + " のグラスに送っています");
+          }
+        } else if (st === "failed") {
+          if (everConnectedCurrent) callDropped("ice-failed"); else callFailed("network", "ICE failed");
+        } else if (st === "disconnected") {
+          setStatus("通信が不安定です…", "", "復旧を待っています");
+          clearTimeout(iceTimer);
+          iceTimer = setTimeout(function () {
+            if (my === callGen && pc.iceConnectionState === "disconnected") callDropped("ice-disconnected");
+          }, 6000);
+        }
+      });
+    }
+  }, function (e) {
+    if (my !== callGen) return;
+    callFailed(e.type === "unavailable" ? "unavailable" : "signal", e.message);
+  });
+}
+
+function tuneSender(pc) {
+  try {
+    pc.getSenders().forEach(function (s) {
+      if (!s.track || s.track.kind !== "video" || !s.getParameters) return;
+      var prm = s.getParameters();
+      if (!prm.encodings || !prm.encodings.length) prm.encodings = [{}];
+      prm.encodings[0].maxBitrate = CONFIG.MAX_BITRATE;
+      prm.encodings[0].maxFramerate = CONFIG.VIDEO.maxFrameRate;
+      var r = s.setParameters(prm);
+      if (r && r.catch) r.catch(function () {});
+    });
+  } catch (e) { /* 非対応でも送信は続ける */ }
+}
+
+function closeCall() {
+  callGen++;
+  clearTimeout(connectTimer); clearTimeout(iceTimer); clearTimeout(retryTimer);
+  if (call) { try { call.close(); } catch (e) {} }
+  call = null;
+  if (ctl) { try { ctl.close(); } catch (e) {} }
+  ctl = null;
+}
+
+/* グラス側からの制御メッセージ（切断・受付停止・コード変更）。これを受けたら自動再接続しない。 */
+function openCtl(p, my) {
+  var cc;
+  try { cc = p.connect(CONFIG.ID_PREFIX + targetCode, { label: "ctl", serialization: "json", reliable: true }); }
+  catch (e) { return; }
+  if (!cc) return;
+  ctl = cc;
+  cc.on("data", function (d) {
+    if (cc !== ctl || my !== callGen || !d || !d.t) return;
+    var msg = {
+      bye: ["グラス側で切断されました", "もう一度送るときは「送信開始」を押してください。"],
+      paused: ["グラスが受付停止中です", "グラスの待機画面でタップして受付を再開してから「再試行」を押してください。"],
+      newcode: ["グラスのコードが変わりました", "グラスに表示されている新しいコードを入れて「送信開始」を押してください。"],
+      replaced: ["別の送信元に切り替わりました", "グラスは別の iPhone／タブからの映像を表示しています。"]
+    }[d.t];
+    if (!msg) return;
+    haltWith(msg[0], msg[1]);
+  });
+  cc.on("error", function () {});
+}
+
+/** 自動再接続せずに止めてメッセージを出す（カメラも止める） */
+function haltWith(title, body) {
+  sending = false; busy = false; everConnected = false; retryCount = 0;
+  closeCall();
+  stopCamera();
+  releaseWakeLock();
+  updateButtons();
+  showError(title, body);
+}
+
+/** 一度も映像が通らなかった失敗 → 自動再試行（相手がまだ登録中の場合に備える）か、エラー表示 */
+function callFailed(key, detail) {
+  closeCall();
+  if (!sending) return;
+  // 送信中に一度つながっていた（＝グラス側の再接続・再起動中）なら数回自動でやり直す
+  if (everConnected && retryCount < CONFIG.AUTO_RETRY_MAX && (key === "unavailable" || key === "network" || key === "signal")) {
+    scheduleRetry();
+    return;
+  }
+  sending = false; busy = false; everConnected = false; retryCount = 0;
+  updateButtons();
+  err(key, detail);
+}
+
+/** 送信中だった接続が切れた → 自動で再発信 */
+function callDropped(why) {
+  closeCall();
+  if (!sending) return;
+  everConnected = true;
+  if (retryCount < CONFIG.AUTO_RETRY_MAX) { scheduleRetry(); return; }
+  sending = false; busy = false; everConnected = false; retryCount = 0;
+  updateButtons();
+  showError("グラスとの接続が切れました", "自動再接続に失敗しました（" + why + "）。\nグラスのコードを確認して「再試行」を押してください。");
+}
+
+function scheduleRetry() {
+  retryCount++;
+  setStatus("再接続待ち…（" + retryCount + "/" + CONFIG.AUTO_RETRY_MAX + "）", "", "グラス側の再接続を待っています");
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(function () {
+    if (!sending) return;
+    ensureCameraAlive().then(placeCall, function (e) {
+      sending = false; busy = false; updateButtons(); err(camErrorKey(e), e && e.name);
+    });
+  }, CONFIG.AUTO_RETRY_INTERVAL_MS);
+}
+
+function ensureCameraAlive() {
+  if (liveTrack()) return Promise.resolve();
+  return openCamera(facing).then(function (s) { stopCamera(); stream = s; showPreview(s, facing); });
+}
+
+/* ---------------- ボタン ---------------- */
+function normalizeCode(v) { return String(v || "").replace(/[^\d０-９]/g, "").replace(/[０-９]/g, function (d) { return String.fromCharCode(d.charCodeAt(0) - 0xFEE0); }); }
+
+function start() {
+  hideError();
+  if (!secureOk) { err("insecure"); return; }
+  var c = normalizeCode(codeEl.value);
+  codeEl.value = c;
+  if (!/^\d{6}$/.test(c)) { err("code"); codeEl.focus(); return; }
+  if (!libOk) { err("nolib"); loadLib(); return; }
+  codeEl.blur();
+  targetCode = c;
+  busy = true; updateButtons();
+  setStatus("カメラ起動中…", "", "許可を求められたら「許可」を押してください");
+
+  // ★ getUserMedia はタップ直後に同期的に呼ぶ（iOS のユーザー操作要件）
+  var camP = liveTrack() ? Promise.resolve(stream) : openCamera(facing);
+  requestWakeLock();
+  // 許可ダイアログが裏に隠れている等でカメラ起動が長引いた場合の案内（失敗扱いにはしない）
+  var slowHint = setTimeout(function () {
+    if (busy && !sending) setStatus("カメラ起動を待っています…", "", "カメラの許可ダイアログが出ていないか確認してください。\n出ていなければページを再読み込みしてください");
+  }, 8000);
+  camP.then(function (s) {
+    clearTimeout(slowHint);
+    if (s !== stream) { stopCamera(); stream = s; }
+    showPreview(stream, facing);
+    sending = true; busy = false; everConnected = false; retryCount = 0;
+    updateButtons();
+    return placeCall();
+  }).catch(function (e) {
+    clearTimeout(slowHint);
+    busy = false; sending = false; updateButtons();
+    err(camErrorKey(e), e && e.name);
+  });
+}
+
+function stop() {
+  sending = false; busy = false; everConnected = false; retryCount = 0;
+  closeCall();
+  stopCamera();
+  releaseWakeLock();
+  updateButtons();
+  hideError();
+  setStatus("停止しました", "", "もう一度送るときは「送信開始」");
+}
+
+function flip() {
+  var next = facing === "environment" ? "user" : "environment";
+  if (!secureOk) { err("insecure"); return; }
+  var old = stream;
+  // iOS は同時に2本開けないことがあるので、先に止めてから開く
+  if (old) old.getTracks().forEach(function (t) { t.stop(); });
+  openCamera(next).then(function (s) {
+    facing = next;
+    stream = s;
+    showPreview(s, facing);
+    updateButtons();
+    var t = s.getVideoTracks()[0];
+    if (call && call.peerConnection && t) {
+      var sender = call.peerConnection.getSenders().filter(function (x) { return x.track === null || (x.track && x.track.kind === "video"); })[0];
+      if (sender) sender.replaceTrack(t).catch(function () { callDropped("replaceTrack"); });
+    }
+  }).catch(function (e) {
+    // 切替に失敗したら元の向きで開き直す
+    openCamera(facing).then(function (s) {
+      stream = s; showPreview(s, facing);
+      var t = s.getVideoTracks()[0];
+      if (call && call.peerConnection && t) {
+        var sender = call.peerConnection.getSenders()[0];
+        if (sender) sender.replaceTrack(t).catch(function () {});
+      }
+    }, function () { stopCamera(); });
+    err(camErrorKey(e), e && e.name);
+  });
+}
+
+$("btnStart").addEventListener("click", start);
+$("btnStop").addEventListener("click", stop);
+$("btnFlip").addEventListener("click", flip);
+$("btnRetry").addEventListener("click", function () {
+  if (!libOk) { hideError(); loadLib(); return; }
+  start();
+});
+codeEl.addEventListener("keydown", function (e) { if (e.key === "Enter") start(); });
+
+/* ---------------- 画面の表示／非表示 ---------------- */
+document.addEventListener("visibilitychange", function () {
+  if (document.visibilityState !== "visible") return;
+  if (sending) {
+    requestWakeLock();
+    if (!liveTrack()) {
+      // iOS で止められたカメラを開き直して差し替える
+      openCamera(facing).then(function (s) {
+        stream = s; showPreview(s, facing);
+        var t = s.getVideoTracks()[0];
+        var pc = call && call.peerConnection;
+        var sender = pc && pc.getSenders()[0];
+        if (sender && t) sender.replaceTrack(t).then(function () {
+          setStatus("送信中", "ok", "カメラを再開しました");
+        }, function () { callDropped("replaceTrack"); });
+      }, function (e) {
+        sending = false; closeCall(); updateButtons();
+        showError("カメラを再開できません", "「送信開始」をもう一度押してください。(" + (e && e.name) + ")");
+      });
+    }
+  }
+});
+window.addEventListener("pagehide", function () {
+  try { closeCall(); if (peer) peer.destroy(); } catch (e) {}
+});
+
+/* ---------------- 起動 ---------------- */
+function loadLib() {
+  setStatus("準備中（通信ライブラリ読み込み）…", "");
+  loadScriptSeq(CONFIG.PEERJS_URLS, function (ok) {
+    libOk = ok;
+    if (!ok) { err("nolib"); return; }
+    if (!secureOk) { err("insecure"); return; }
+    setStatus("準備OK", "ok", "コードを入れて「送信開始」");
+  });
+}
+
+(function boot() {
+  var q = new URLSearchParams(location.search).get("code");
+  if (q) codeEl.value = normalizeCode(q).slice(0, 6); // URLで渡されたコードは見える形で入れるだけ（保存しない）
+  updateButtons();
+  if (!secureOk) { err("insecure"); }
+  loadLib();
+})();
+</script>
+</body>
+</html>
